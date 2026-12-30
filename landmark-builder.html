@@ -109,6 +109,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-
 #capDesc{font-size:4.7cqw;font-weight:550;line-height:1.42;margin-top:1cqh}
 #cap.hook #capNum{font-size:25cqw}
 #cap.hook #capTitle{font-size:8.4cqw}
+#cap.crew #capTitle{margin-top:1.4cqh;font-size:8.2cqw}
 #cap.rew #capTitle{margin-top:6cqh;font-size:8cqw}
 #cap.end #capNum{font-size:22cqw}
 .shorts .pin span{display:none}
@@ -166,7 +167,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-
   #side{top:auto;bottom:calc(var(--bar,90px) + 14px);display:grid;grid-template-columns:auto auto;gap:5px} #side .seg{flex-direction:row;grid-column:1/3} #points{display:none}
 }
 @media (prefers-reduced-motion:reduce){ #toast{transition:none} }
-@media (max-width:760px) and (max-height:700px){ #points{display:none} #side{align-items:flex-end;gap:5px} #side .seg{flex-direction:row} }
+@media (max-width:760px) and (max-height:700px){ #points{display:none} #side{align-items:flex-end;gap:5px} #side .seg{flex-direction:row} #spin{display:none} }
+@media (max-width:350px){ #ctl{gap:4px} #ctl button{padding-left:6px;padding-right:6px} #play{min-width:66px;flex:none;white-space:nowrap} }
 </style>
 <script type="importmap">
 {"imports":{
@@ -211,6 +213,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-
     <button data-mode="day">낮</button><button data-mode="dusk">황혼</button><button data-mode="night">밤</button>
   </div>
   <button class="wide panel" id="shorts">쇼츠로 보기</button>
+  <button class="wide panel" id="crew">작업자 보기</button>
   <button class="wide panel" id="follow" aria-pressed="true">단계 확대 켜짐</button>
   <button class="wide panel" id="spin" aria-pressed="true">자동 회전 켜짐</button>
   <button class="wide panel" id="camReset">카메라 초기화</button>
@@ -1958,7 +1961,7 @@ function updateSparks(active, group, time) {
 /* ============================================================
    11. 상태와 건설 엔진
    ============================================================ */
-const S = { key: null, asm: null, p: 0, playing: false, speed: 1, drawn: -1, follow: true, point: null, stopAt: null, shorts: null };
+const S = { key: null, asm: null, p: 0, playing: false, speed: 1, drawn: -1, follow: true, point: null, stopAt: null, shorts: null, crew: null };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 controls.autoRotate = !reduced;
 
@@ -1968,7 +1971,7 @@ function construct(key) {
   disposeCurrent();
   const A = new Assembly(MODEL_HEIGHT / (L.tall || L.height));
   L.builder(A); A.finalize(); scene.add(A.group); setEnvironment(key);
-  S.asm = A; S.key = key; S.p = 0; S.drawn = -1; S.playing = true; S.stopAt = null; S.point = null; fireT = -1; buildPins();
+  S.asm = A; S.key = key; S.p = 0; S.drawn = -1; S.playing = true; S.stopAt = null; S.point = null; fireT = -1; buildPins(); crewSys.survey(A, key);
   floods.forEach(f => f.color.set(L.flood));
   $('cName').textContent = L.ko; $('cEn').textContent = L.en; $('cPlace').textContent = `${L.country} ${L.city}`;
   $('cHeight').textContent = `${L.height.toLocaleString('ko-KR')} m`; $('cFloors').textContent = L.floors; $('cYear').textContent = `${L.year}년`;
@@ -2110,7 +2113,7 @@ $('modes').addEventListener('click', e => { const v = e.target.dataset.mode; if 
 function setMode(v) { mode = v; document.querySelectorAll('#modes button').forEach(b => { const on = b.dataset.mode === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); }
 function showSpin() { $('spin').textContent = controls.autoRotate ? '자동 회전 켜짐' : '자동 회전 꺼짐'; $('spin').setAttribute('aria-pressed', controls.autoRotate); }
 $('spin').addEventListener('click', () => { controls.autoRotate = !controls.autoRotate; showSpin(); });
-$('camReset').addEventListener('click', () => { S.follow = false; S.point = null; showFollow(); flight = 0; flyFrom.copy(camera.position); flyTarget.copy(controls.target); });
+$('camReset').addEventListener('click', () => { S.follow = false; S.point = null; S.crew = null; showFollow(); flight = 0; flyFrom.copy(camera.position); flyTarget.copy(controls.target); });
 addEventListener('keydown', e => { if (e.code === 'Space' && !/^(INPUT|BUTTON)$/.test(document.activeElement.tagName)) { e.preventDefault(); togglePlay(); } });
 
 /* ---- 카메라: 상하단 UI를 뺀 영역에 건축물이 들어오도록 거리 계산 ---- */
@@ -2132,6 +2135,159 @@ function layout(first) {
 new ResizeObserver(() => layout(false)).observe(stage);
 
 /* ============================================================
+   13-2. 블록 작업자: 공정마다 실제로 일하는 사람들
+   지상 작업조 20명 + 작업면을 따라 오르는 발판 8개의 16명
+   ============================================================ */
+const crewSys = (() => {
+  const G = new THREE.Group(); scene.add(G); const NP = 8, NG = 20, N = NP * 2 + NG, SC = 0.86, box = (w, h, d, x = 0, y = 0, z = 0) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+  /* 여러 기하를 하나로 합치고 꼭짓점 색을 입힘 */
+  const merge = list => { const pos = [], nor = [], c = [], idx = []; for (const [g, color] of list) { const o = pos.length / 3, k = col(color ?? 0xffffff), n = g.attributes.position.count; pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array); for (let i = 0; i < n; i++) c.push(k.r, k.g, k.b); if (g.index) idx.push(...Array.from(g.index.array, i => i + o)); else for (let i = 0; i < n; i++) idx.push(i + o); g.dispose(); } return bufferGeo(pos, idx, { normal: [nor, 3], color: [c, 3] }); };
+  const mats = [], std = (o = {}) => { const m = new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0, vertexColors: true, ...o }); mats.push(m); return m; }, plastic = std();
+  const pool = (geo, n, mat = plastic, colors) => { const m = new THREE.InstancedMesh(geo, mat, n); m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true; m.n = 0; if (colors) for (let i = 0; i < n; i++) m.setColorAt(i, col(colors(i))); G.add(m); return m; };
+  /* 몸통 부품 (발바닥이 원점, +z가 정면, 전체 키 3.8) */
+  const VEST = [0xf47a1f, 0xf7d117, 0xf47a1f, 0xd8362b, 0xf7d117, 0x2f8f4e], HAT = [0xf7d117, 0xffffff, 0xf7d117, 0x2b6fc4, 0xf7d117, 0xd8362b], PANTS = [0x2a56a0, 0x3a3f48, 0x2a56a0, 0x6d4a30];
+  const torsoG = (() => { const g = new THREE.BoxGeometry(1, 1.26, 0.8), p = g.attributes.position; for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) * (p.getY(i) > 0 ? 1.18 : 1.6)); g.translate(0, 2.03, 0); g.computeVertexNormals(); return g; })();
+  const cyl = (r, r2, h, y, s = 20) => new THREE.CylinderGeometry(r, r2, h, s).translate(0, y, 0);
+  const legs = pool(merge([[box(0.76, 1.12, 0.62, 0, -0.52, -0.06)], [box(0.76, 0.3, 0.92, 0, -0.97, 0.1)]]), N * 2, plastic, i => PANTS[(i >> 1) % 4]);
+  const torso = pool(merge([[torsoG]]), N, plastic, i => VEST[i % 6]);
+  const trim = pool(merge([[box(1.6, 0.26, 0.84, 0, 1.28, 0), 0x2b2d33], [box(1.52, 0.13, 0.84, 0, 1.72, 0), 0xf4f6f2], [box(0.15, 0.94, 0.85, -0.34, 2.18, 0), 0xf4f6f2], [box(0.15, 0.94, 0.85, 0.34, 2.18, 0), 0xf4f6f2]]), N);
+  const armG = () => { const a = new THREE.CapsuleGeometry(0.225, 0.42, 4, 10).translate(0, -0.27, 0), b = new THREE.CapsuleGeometry(0.2, 0.4, 4, 10).rotateX(-0.95).translate(0, -0.68, 0.2); return merge([[a], [b]]); };
+  const arms = pool(armG(), N * 2, plastic, i => VEST[(i >> 1) % 6]);
+  const hands = pool(merge([[new THREE.TorusGeometry(0.17, 0.085, 8, 14, 4.6).rotateZ(-0.72).rotateX(0.62).translate(0, -0.93, 0.56), 0xf6c915]]), N * 2);
+  const faceT = (() => { const [cv, c] = canvasOf(512, 128), w = 512, h = 128; c.fillStyle = '#f6c915'; c.fillRect(0, 0, w, h); c.fillStyle = '#17130c'; for (const x of [-27, 27]) { c.beginPath(); c.ellipse(256 + x, 54, 8, 11, 0, 0, 7); c.fill(); } c.fillStyle = '#fff'; for (const x of [-24, 30]) { c.beginPath(); c.arc(256 + x, 50, 3, 0, 7); c.fill(); } c.strokeStyle = '#17130c'; c.lineWidth = 6; c.lineCap = 'round'; c.beginPath(); c.arc(256, 62, 30, 0.45, Math.PI - 0.45); c.stroke(); c.lineWidth = 5; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(256 + s * 38, 36); c.lineTo(256 + s * 20, 33); c.stroke(); } return texOf(cv); })();
+  const heads = pool((() => { const g = new THREE.LatheGeometry([[0.3, -0.42], [0.42, -0.4], [0.5, -0.3], [0.5, 0.3], [0.42, 0.4], [0.02, 0.42]].map(a => new THREE.Vector2(...a)), 28, Math.PI); return g; })(), N, std({ vertexColors: false, map: faceT }));
+  const hats = pool(merge([[new THREE.SphereGeometry(0.6, 22, 10, 0, TAU, 0, Math.PI / 2).scale(1, 0.95, 1.05)], [cyl(0.7, 0.7, 0.09, 0.02, 24).scale(1, 1, 1.05)], [box(0.86, 0.08, 0.4, 0, 0.02, 0.66)], [box(0.17, 0.14, 1.06, 0, 0.55, 0)]]), N, plastic, i => HAT[i % 6]);
+  /* 도구와 자재 */
+  const stick = (r, h, y) => cyl(r, r, h, y, 10), WOOD = 0xb9824a, IRON = 0x9aa3ab, tools = {
+    shovel: pool(merge([[stick(0.07, 2.5, -0.3), WOOD], [box(0.62, 0.78, 0.09, 0, -1.8, 0.05), IRON]]), 8),
+    sledge: pool(merge([[stick(0.075, 2.2, 0.75), WOOD], [box(0.44, 0.46, 0.96, 0, 1.8, 0), 0x4d545c]]), 16),
+    torch: pool(merge([[stick(0.08, 0.7, 0.2), 0x33363c], [stick(0.045, 0.7, 0.8), 0xd8a23a]]), 16),
+    baton: pool(merge([[stick(0.1, 1.3, 0.6), 0xff4326]]), 4), plan: pool(merge([[box(1.5, 1, 0.05), 0x3b78c9], [box(1.3, 0.05, 0.07, 0, 0.2, 0), 0xeaf3ff], [box(1.3, 0.05, 0.07, 0, -0.15, 0), 0xeaf3ff], [box(0.05, 0.8, 0.07, 0.2, 0, 0), 0xeaf3ff]]), 2),
+    brick: pool(merge([[box(1.7, 0.78, 0.9)], ...[-0.42, 0.42].flatMap(x => [[stick(0.24, 0.16, 0.46).translate(x, 0, 0)]])]), 34, plastic, i => [0xd8362b, 0xf2efe8, 0x2b6fc4, 0xf7d117][i % 4]),
+    stone: pool(merge([[box(3.6, 2.5, 0.28)]]), 10, std({ color: 0xd9ccb0, roughness: 0.8 })), glass: pool(merge([[box(3.5, 2.5, 0.07), 0x8fd0ee], [box(3.7, 0.12, 0.16, 0, 1.25, 0), 0xe8edf0], [box(3.7, 0.12, 0.16, 0, -1.25, 0), 0xe8edf0], [box(0.12, 2.6, 0.16, 1.8, 0, 0), 0xe8edf0], [box(0.12, 2.6, 0.16, -1.8, 0, 0), 0xe8edf0]]), 10, std({ roughness: 0.08, metalness: 0.35, transparent: true, opacity: 0.72 })),
+    beam: pool(merge([[box(0.5, 0.1, 6.4, 0, 0.24, 0), 0xc4452a], [box(0.5, 0.1, 6.4, 0, -0.24, 0), 0xc4452a], [box(0.1, 0.4, 6.4), 0xa93a24]]), 12),
+    barrow: pool(merge([[box(1.3, 0.62, 1.7, 0, 0.95, 0), 0x2f8f4e], [box(1.1, 0.2, 1.5, 0, 1.3, 0), 0xb08a58], [cyl(0.42, 0.42, 0.2, 0, 16).rotateZ(Math.PI / 2).translate(0, 0.42, 0.95), 0x1f2024], [box(0.09, 0.09, 1.6, -0.6, 1.15, -1.5), WOOD], [box(0.09, 0.09, 1.6, 0.6, 1.15, -1.5), WOOD], [box(0.09, 0.6, 0.09, -0.5, 0.4, -0.7), IRON], [box(0.09, 0.6, 0.09, 0.5, 0.4, -0.7), IRON]]), 4),
+    soil: pool((() => { const l = []; for (let i = 0; i < 9; i++) { const q = i * 2.4, w = i ? 0.75 : 0; l.push([new THREE.IcosahedronGeometry(i ? 0.5 : 0.85, 0).translate(Math.cos(q) * w, i ? 0.2 : 0.35, Math.sin(q) * w), i % 2 ? 0xa87e4c : 0x96703f]); } return merge(l); })(), 3, std({ roughness: 1 })),
+    stake: pool(merge([[cyl(0.34, 0.3, 2.6, 0, 14), 0xc9c5ba], [cyl(0.4, 0.4, 0.2, 1.3, 14), 0x7d848a]]), 4),
+    hose: pool((() => { const g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V(0, 1.75, 1.7), V(0, 1.95, 0.4), V(0, 1.7, -2.6), V(0.8, 0.25, -5), V(0, 0.2, -9)]), 30, 0.26, 10); return merge([[g, 0x34373d]]); })(), 2), rope: pool(merge([[cyl(1, 1, 1, 0.5, 6), 0xe3cd98]]), 8),
+    deck: pool(merge([[box(5.6, 0.2, 1.9, 0, -0.1, 0), 0xd59b52], [box(5.7, 0.12, 0.12, 0, 1.7, 0.92), 0xf7d117], [box(5.7, 0.1, 0.1, 0, 0.9, 0.92), 0xf7d117], ...[-2.8, 0, 2.8].map(x => [box(0.12, 1.75, 0.12, x, 0.85, 0.92), 0x5c6066]), ...[-2.2, 2.2].map(x => [box(0.16, 0.16, 2.9, 0, 0, 0).rotateX(0.75).translate(x, -1.15, -0.3), 0x5c6066]), [box(0.5, 0.4, 0.5, 2.3, 0.2, 0.55), 0xd8362b]]), NP)
+  };
+  const BITS = 200, bits = new THREE.InstancedMesh(box(1, 1, 1), new THREE.MeshBasicMaterial({ toneMapped: false }), BITS); bits.frustumCulled = false; bits.setColorAt(0, col(0xffffff)); G.add(bits); let nb = 0;
+  /* 바다 위 완공 축하용 부교 */
+  const raft = new THREE.Mesh(new THREE.LatheGeometry([[0.8, -0.03], [1.2, -0.03], [1.2, 0.03], [0.8, 0.03], [0.8, -0.03]].map(a => new THREE.Vector2(...a)), 64), std({ vertexColors: false, color: 0xd59b52, roughness: 0.8 })); raft.visible = false; raft.receiveShadow = true; G.add(raft);
+
+  const M = new THREE.Matrix4(), A = new THREE.Matrix4(), B = new THREE.Matrix4(), Q = new THREE.Quaternion(), EU = new THREE.Euler(), P = V(), SZ = V(), root = Array.from({ length: N }, () => new THREE.Matrix4()), armM = Array.from({ length: N * 2 }, () => new THREE.Matrix4());
+  const loc = (x, y, z, rx = 0, ry = 0, rz = 0, s = 1) => A.compose(P.set(x, y, z), Q.setFromEuler(EU.set(rx, ry, rz)), SZ.set(s, s, s));
+  /* 관절 각도로 한 사람을 배치. a: 팔 올림, l: 다리 앞뒤 */
+  function fig(i, x, y, z, yaw, o = {}) {
+    const sc = SC * (o.sc ?? 1), R = root[i]; R.compose(P.set(x, y, z), Q.setFromEuler(EU.set(o.pitch || 0, yaw, 0, 'YXZ')), SZ.set(sc, sc, sc)); EU.order = 'XYZ';
+    const [aL, aR] = o.a || [0, 0], [lL, lR] = o.l || [0, 0], b = o.bend || 0;
+    legs.setMatrixAt(i * 2, M.multiplyMatrices(R, loc(-0.4, 1.12, 0, -lL))); legs.setMatrixAt(i * 2 + 1, M.multiplyMatrices(R, loc(0.4, 1.12, 0, -lR)));
+    B.multiplyMatrices(R, loc(0, 1.2, 0, b, o.twist || 0)); const U = B.multiply(loc(0, -1.2, 0)); torso.setMatrixAt(i, U); trim.setMatrixAt(i, U);
+    for (let k = 0; k < 2; k++) { const W = armM[i * 2 + k]; W.multiplyMatrices(U, loc(k ? 0.8 : -0.8, 2.42, 0, -(k ? aR : aL), 0, (k ? 1 : -1) * (o.splay ?? 0.1))); arms.setMatrixAt(i * 2 + k, W); hands.setMatrixAt(i * 2 + k, W); }
+    M.multiplyMatrices(U, loc(0, 3.1, 0, o.nod || 0, (o.look || 0) + (o.glance ? o.glance * Math.max(0, Math.sin(clock * 0.9 + i * 1.9)) ** 0.5 : 0))); heads.setMatrixAt(i, M); M.multiply(loc(0, 0.2, 0)); hats.setMatrixAt(i, M);
+  }
+  const put = (t, base, ...l) => { const m = tools[t]; if (m.n < m.count0) m.setMatrixAt(m.n++, M.multiplyMatrices(base, loc(...l))); };
+  const hold = (t, i, k, rx = 0, ry = 0, rz = 0) => put(t, armM[i * 2 + k], 0, -0.93, 0.56, rx, ry, rz);
+  for (const m of Object.values(tools)) m.count0 = m.count;
+  const bc = new THREE.Color(), bp = V();
+  const bit = (x, y, z, s, c, k = 1) => { if (nb >= BITS) return; bits.setMatrixAt(nb, M.compose(bp.set(x, y, z), Q.setFromEuler(EU.set(nb, nb * 2, 0)), SZ.set(s, s, s))); bits.setColorAt(nb++, bc.set(c).multiplyScalar(k)); };
+  const at0 = V();
+  const spark = (m, x, y, z, t, seed) => { at0.set(x, y, z).applyMatrix4(m); if (Math.sin(t * 7 + seed * 3) < -0.55) return; const f = 0.32 + 0.16 * Math.sin(t * 61 + seed); bit(at0.x, at0.y, at0.z, f, 0xffffff, 1); bit(at0.x, at0.y, at0.z, f * 1.4, 0xbfe6ff, 1); for (let j = 0; j < 7; j++) { const u = (t * 2.1 + j / 7 + seed * 0.37) % 1, q = j * 2.4 + seed; bit(at0.x + Math.cos(q) * u * 1.7, at0.y + u * 0.9 - u * u * 3.4, at0.z + Math.sin(q) * u * 1.7, 0.13 * (1 - u) + 0.03, j % 2 ? 0xffc23d : 0xfff0b0, 1); } };
+
+  /* 높이별, 방향별 건물 외곽선: 발판이 벽에 정확히 붙도록 공정별로 계산 */
+  const HB = 112, NA = 8; let prof = [], ringR = [], stoneJob = false, masonry = false, rivet = false, iron = false, pour = false, sea = false;
+  function survey(asm, key) {
+    prof = Array.from({ length: 6 }, () => new Float32Array(HB * NA).fill(-1e3)); ringR = new Float32Array(6); pour = key === 'cnTower'; masonry = key === 'pisa' || key === 'bigBen' || pour; iron = key === 'eiffel'; rivet = iron || key === 'empireState'; stoneJob = (masonry && !pour) || key === 'eiffel' || key === 'empireState'; sea = !!LANDMARKS[key].site?.sea;
+    const cs = [], sn = []; for (let k = 0; k < NA; k++) { const a = k * TAU / NA + 0.2; sn.push(Math.sin(a)); cs.push(Math.cos(a)); }
+    const W = new THREE.Matrix4(), v = []; for (let i = 0; i < 3; i++) v.push(V());
+    for (const q of asm.parts) {
+      if (q.mat.isMeshBasicMaterial || q.out) continue; const st = phaseAt(Math.min(0.999, q.buildOrder + q.dur * 0.5)), T = prof[st]; W.compose(q.p, q.q, q.s); if (q.xf) W.premultiply(q.xf); W.premultiply(B.makeScale(asm.scale, asm.scale, asm.scale));
+      const p = q.geo.attributes.position, ix = q.geo.index, n = ix ? ix.count : p.count, step = Math.max(3, Math.ceil(n / 9000) * 3);
+      for (let i = 0; i + 2 < n; i += step) { for (let j = 0; j < 3; j++) v[j].fromBufferAttribute(p, ix ? ix.getX(i + j) : i + j).applyMatrix4(W);
+        for (let j = 0; j < 3; j++) { const a = v[j], b = v[(j + 1) % 3], m = Math.min(110, Math.max(1, Math.ceil(Math.max(Math.abs(a.y - b.y), Math.hypot(a.x - b.x, a.z - b.z) / 1.6))));
+          for (let e = 0; e < m; e++) { const f = e / m, x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f, z = a.z + (b.z - a.z) * f, h = y < 0 ? 0 : y | 0; if (h >= HB) continue; if (h < 3) ringR[st] = Math.max(ringR[st], Math.hypot(x, z));
+            for (let k = 0; k < NA; k++) { if (Math.abs(x * cs[k] - z * sn[k]) > 2.6) continue; const r = x * sn[k] + z * cs[k], o = h * NA + k; if (r > T[o]) T[o] = r; } } } }
+    }
+    for (let s = 1; s < 6; s++) { ringR[s] = Math.max(ringR[s], ringR[s - 1]); for (let i = 0; i < prof[s].length; i++) prof[s][i] = Math.max(prof[s][i], prof[s - 1][i]); }
+    for (const d of decks) d.init = false;
+  }
+  const wall = (st, k, y) => { for (let b = Math.floor(y); b >= 0; b--) { let r = -1e3; for (let j = Math.max(0, b - 1); j <= Math.min(HB - 1, b + 3); j++) r = Math.max(r, prof[st][j * NA + k]); if (r > -100) return { y: Math.min(y, b + 0.99), r }; } return null; };
+  const decks = Array.from({ length: NP }, (_, k) => ({ k, a: k * TAU / NA + 0.2, y: 4, r: 8, s: 0, init: false }));
+  const dm = Array.from({ length: NP }, () => new THREE.Matrix4());
+
+  /* 발판 작업: 거푸집/용접/유리/꼭대기 */
+  function deckJob(d, st, t) {
+    const i = d.k * 2, j = i + 1, D = dm[d.k], ph = t + d.k * 0.73, sc = d.s, yaw = d.a + Math.PI, at = (x, z) => P.set(x, 0, z).applyMatrix4(D), wk = (n, x, z, o, w = yaw) => { const p = at(x, z), X = p.x, Y = p.y, Z = p.z; fig(n, X, Y, Z, w, { glance: -1.5, ...o, sc }); };
+    if (st === 3 && !iron) { /* 두 사람이 판을 들고 벽에 밀어 끼움 */
+      const u = (ph / 3.2) % 1, push = smooth(0.35, 0.6, u) - smooth(0.92, 1, u), lift = smooth(0, 0.3, u), z = lerp(0.25, -0.72, push), y = lerp(1.3, 2.2, lift), arm = lerp(0.75, 1.5, lift) + push * 0.1;
+      for (const [n, x] of [[i, -1.05], [j, 1.05]]) wk(n, x, 0.62 - push * 0.5, { a: [arm, arm], l: [push * 0.35, -push * 0.35], bend: push * 0.12, nod: -0.1 });
+      put(stoneJob ? 'stone' : 'glass', D, 0, y, z - 0.1, 0, 0, 0, smooth(0, 0.12, u) * (1 - smooth(0.93, 1, u)) + 1e-3);
+    } else if ((st === 2 && !masonry) || (st === 3 && iron)) { /* 용접 + 망치질 */
+      const s = Math.sin(ph * 2) * 0.12; if (rivet) { const h2 = Math.pow(Math.abs(Math.cos(ph * 2.6)), 0.6); wk(i, -1.35, 0.1, { a: [0.5 + h2 * 1.5, 0.6 + h2 * 1.7], bend: 0.14 - h2 * 0.2, l: [0.3, -0.25] }); hold('sledge', i, 1, 0.9); } else wk(i, -1.45, -0.05, { a: [1.0, 1.25 + s], bend: 0.16, nod: 0.15, l: [0.25, -0.2] }); if (!rivet) { hold('torch', i, 1, 1.0); spark(root[i], 0.75, 2.75, 1.75, t, d.k); }
+      const h = Math.pow(Math.abs(Math.sin(ph * 2.6)), 0.6); wk(j, 1.35, 0.1, { a: [0.5 + h * 1.5, 0.6 + h * 1.7], bend: 0.14 - h * 0.2, l: [0.3, -0.25] }); hold('sledge', j, 1, 0.9);
+    } else if (st >= 4) { /* 밧줄로 부재를 끌어올림 */
+      const pull = Math.sin(ph * 3), pull2 = Math.sin(ph * 3 + Math.PI); wk(i, -1.3, 0.3, { a: [2.3 + pull * 0.55, 2.3 + pull2 * 0.55], bend: -0.12 + pull * 0.06, l: [0.3, -0.3], nod: -0.35 }); tools.rope.n < NP && tools.rope.setMatrixAt(tools.rope.n++, M.copy(D).multiply(A.compose(P.set(-1.3, 0.1, -0.65), Q.identity(), SZ.set(0.07, 9, 0.07))));
+      const u = (ph * 0.5) % 1; put('brick', D, -1.3, 0.6 + u * 7, -0.65, 0, 0.5, 0, 0.9 * Math.min(1, (1 - u) * 6) + 1e-3); wk(j, 1.4, 0, { a: [1.1, 1.35 + Math.sin(ph * 9) * 0.06], bend: 0.12, l: [0.2, -0.2] }); hold('torch', j, 1, 1.0); if (d.k % 2) spark(root[j], 0.75, 2.75, 1.7, t, d.k + 3);
+    } else { /* 블록 쌓기 + 다지기 */
+      const u = (ph / 2.4) % 1, dn = smooth(0.35, 0.6, u) - smooth(0.85, 1, u), g = smooth(0, 0.12, u) * (1 - smooth(0.9, 1, u)); wk(i, -1.35, 0.4 - dn * 0.25, { a: [1.35 - dn * 0.35, 1.35 - dn * 0.35], bend: dn * 0.3, l: [0.2, -0.2], nod: 0.15 }); put('brick', D, -1.35, 2 - dn * 0.95, -0.55 - dn * 0.4, 0, 0, 0, g + 1e-3);
+      for (let q = 0; q < 2; q++) put('brick', D, -1.35 + (q - 0.5) * 1.3, 0.38, -0.95, 0, 0, 0, 0.75); const h = Math.pow(Math.abs(Math.sin(ph * 2.3)), 0.6); wk(j, 1.35, 0.2, { a: [0.5 + h * 1.4, 0.6 + h * 1.6], bend: 0.16 - h * 0.22, l: [0.3, -0.25] }); hold('sledge', j, 1, 0.9);
+    }
+  }
+  const hidden = i => fig(i, 0, -40, 0, 0, { sc: 1e-3 });
+  const GA = { hammer: 1.0, dig: 2.75, pour: 1.75 }, polar = (a, r) => [Math.sin(a) * r, Math.cos(a) * r];
+  let R0 = 14, tick = 0, view = 0;
+  function update(dt, time) {
+    const p = S.p, st = Math.min(4, phaseAt(p)), t = time; for (const m of Object.values(tools)) m.n = 0; nb = 0; const day = 1 - weights.night * 0.72 - weights.dusk * 0.25; for (const m of mats) if (m.emissive) { m.emissive.setHex(0xffffff); m.emissiveIntensity = weights.night * 0.01; }
+    const work = smooth(0.004, 0.02, p) * (1 - smooth(0.915, 0.93, p)), party = smooth(0.95, 0.965, p), up = smooth(0.1, 0.125, p) * (1 - smooth(0.905, 0.925, p));
+    const rg = clamp(ringR[st] + 2.4, 10, 29.5); R0 = lerp(R0, rg, 1 - Math.exp(-dt * 4)); const g = sea ? 1.18 : 0.13, reach = sea ? 7 : 11; raft.visible = sea && p > 0; if (sea) { raft.scale.set(R0 + 4.6, 14, R0 + 4.6); raft.position.y = 0.75; }
+    /* 발판 위치: 작업면 높이를 따라 두 층으로 상승 */
+    const fr = S.asm.frameAt(p).y, yW = S.point && p >= S.point.ready - 0.03 && S.point.w.y > 6 ? S.point.w.y - 1 : fr, k3 = 1 - Math.exp(-dt * 3.2);
+    for (const d of decks) {
+      const w = up > 0 ? wall(st, d.k, clamp(yW + (d.k % 2 ? -8 : 0), 4, 96)) : null, thin = w && w.r < 2.3; let on = w && w.r > -2 && !(thin && ((d.k >> 1) % 2)) ? up : 0; if (w && d.k % 2 && yW < 13) on = 0;
+      if (on) { const r = Math.max(w.r, 0.4) + 1.35; if (!d.init) { d.y = w.y; d.r = r; d.init = true; } d.y = lerp(d.y, w.y, Math.abs(w.y - d.y) > 8 ? 1 - Math.exp(-dt * 9) : k3); d.r = r > d.r ? r : lerp(d.r, r, k3); }
+      d.s = lerp(d.s, on, 1 - Math.exp(-dt * 7)); const s = d.s < 0.02 ? 0 : d.s;
+      if (!s) { hidden(d.k * 2); hidden(d.k * 2 + 1); continue; } const [x, z] = polar(d.a, d.r); dm[d.k].compose(P.set(x, d.y, z), Q.setFromAxisAngle(UP, d.a), SZ.set(s, s, s)); if (tools.deck.n < NP) tools.deck.setMatrixAt(tools.deck.n++, dm[d.k]); deckJob(d, st, t);
+    }
+    let n = NP * 2; const walk = (ph, amp = 0.62) => [Math.sin(ph) * amp, -Math.sin(ph) * amp];
+    if (party > 0) { /* 완공: 둥글게 모여 뛰며 만세 */
+      const r = R0 + 4.2, tot = N; const y0 = sea ? 1.15 : 0.22;
+      for (let i = 0; i < tot; i++) { const a = i / tot * TAU, [x, z] = polar(a, r + (i % 2) * 1.6), h = Math.abs(Math.sin(t * 4.2 + i * 1.7)), c = Math.sin(t * 8 + i); fig(i, x, y0 + h * h * 1.5 * party, z, a + Math.sin(t + i) * 0.2, { a: [2.75 + c * 0.25, 2.75 - c * 0.25], l: [h * 0.35, -h * 0.35], splay: 0.32, nod: -0.12, sc: party }); }
+    } else if (work > 0.01) {
+      const sc = work;
+      /* 말뚝 박기: 둘이 마주 보고 번갈아 내려침 */
+      { const a = GA.hammer, [sx, sz] = polar(a, R0 + 2), dr = (t * 0.1) % 1, [tx, tz] = [Math.cos(a), -Math.sin(a)]; let hit = 0; for (let k = 0; k < 2; k++) { const h = 0.5 - 0.5 * Math.cos(t * 4.4 + k * Math.PI), e = k ? 1 : -1, i = n++; fig(i, sx + tx * e * 2.5, g, sz + tz * e * 2.5, a + (k ? -1 : 1) * Math.PI / 2, { a: [0.55 + h * 1.9, 0.65 + h * 2.0], bend: 0.3 - h * 0.42, l: [0.35, -0.3], look: (k ? 1 : -1) * 0.35, sc }); hold('sledge', i, 1, 0.9); hit = Math.max(hit, 1 - smooth(0, 0.25, h)); }
+        put('stake', B.identity(), sx, g + 1.12 - dr * 1.1 - hit * 0.06, sz, 0, 0, 0, sc * 1.15); if (hit > 0.2) for (let q = 0; q < 9; q++) bit(sx + Math.cos(q * 1.3) * (0.6 + hit * 0.7), g + 0.22 + (1 - hit) * 0.9 + (q % 3) * 0.12, sz + Math.sin(q * 1.3) * (0.6 + hit * 0.7), 0.17 * sc, 0xcaa46c, day); }
+      /* 삽질 3명 */
+      for (let k = 0; k < 3; k++) { const a = GA.dig + k * 3.2 / R0, [x, z] = polar(a, R0 + 1.4 + (k % 2) * 1.6), u = (t * 0.55 + k * 0.33) % 1, dn = smooth(0, 0.3, u) - smooth(0.35, 0.6, u), th = smooth(0.5, 0.7, u) - smooth(0.8, 1, u), i = n++; fig(i, x, g, z, a + Math.PI + 0.5 + th * 0.9, { a: [0.9 + th * 0.7 - dn * 0.3, 0.5 + th * 0.8], bend: 0.12 + dn * 0.38, l: [0.4, -0.35], sc }); hold('shovel', i, 1, 0.75 - dn * 0.35, 0, -0.3); if (u > 0.6 && u < 0.98) { const f = (u - 0.6) / 0.38; for (let q = 0; q < 6; q++) { at0.set(-1.4 - f * 2.6 + (q % 3) * 0.22, 2 + f * 2.2 - f * f * 4.4 + (q % 2) * 0.24, 1.7 + (q % 2) * 0.3).applyMatrix4(root[i]); bit(at0.x, Math.max(g + 0.07, at0.y), at0.z, 0.24 * sc, q % 2 ? 0xb58a55 : 0x9c7443, day); } } const [mx, mz] = polar(a - 0.1, R0 + 4.6); put('soil', B.identity(), mx, g, mz, 0, k * 2, 0, sc); }
+      /* 콘크리트 타설 3명 (3단계부터는 자재 정리) */
+      { const [x, z] = polar(GA.pour, R0 + 1.6), sw = Math.sin(t * 0.9) * 0.22, y = GA.pour + Math.PI + sw, i = n; if (st < 3) { fig(n++, x, g, z, y, { a: [1.15, 1.15], bend: -0.05, l: [0.35, -0.35], sc }); put('hose', root[i], 0.35, 0, 0.1); at0.set(0.35, 1.7, 1.9); for (let q = 0; q < 14; q++) { const f = (t * 1.6 + q / 14) % 1; P.set(0.35 + Math.sin(q * 5) * 0.12, 1.75 - f * f * 1.75, 1.75 + f * 1.5).applyMatrix4(root[i]); bit(P.x, P.y, P.z, (0.3 + f * 0.16) * sc, q % 3 ? 0xb9b8b2 : 0xd2d1ca, day); }
+          const b = P.set(0, 0, -3).applyMatrix4(root[i]), bx = b.x, bz = b.z; fig(n++, bx, g, bz, y, { a: [1.05, 1.05], bend: 0.08, l: [-0.2, 0.3], sc }); const [cx, cz] = polar(GA.pour + 3.8 / R0, R0 + 1.2), tr = Math.sin(t * 2.4); fig(n++, cx, g, cz, GA.pour + Math.PI, { a: [0.95 + tr * 0.25, 0.95 + tr * 0.25], bend: 0.3 + tr * 0.06, l: [0.3, -0.3], sc }); hold('shovel', n - 1, 1, 0.2); }
+        else for (let k = 0; k < 3; k++) { const a = GA.pour + (k - 1) * 3.4 / R0, [cx, cz] = polar(a, R0 + 2.4), u = (t / 2.6 + k * 0.33) % 1, dn = smooth(0.1, 0.4, u) - smooth(0.6, 0.9, u); fig(n++, cx, g, cz, a, { a: [1.1, 1.1], bend: dn * 0.5, l: [0.25, -0.25], sc }); put('brick', root[n - 1], 0, 1.9 - dn * 1.0, 1.35); put('brick', B.identity(), ...(([q, w]) => [q, g + 0.37, w])(polar(a, R0 + 4.1)), 0, a, 0, 0.86 * sc); } }
+      /* 감독 + 신호수 */
+      { const a = 0.42, [x, z] = polar(a, R0 + 3.4), i = n++; fig(i, x, g, z, a + Math.PI, { a: [1.2, 1.9 + Math.sin(t * 1.4) * 0.45], nod: -0.25 + Math.sin(t * 0.9) * 0.2, look: Math.sin(t * 0.6) * 0.5, sc }); put('plan', root[i], -0.62, 1.9, 1.05, -0.5, 0.15);
+        const b = -0.55, [u, w] = polar(b, R0 + 4), j = n++, s = Math.sin(t * 2.6); fig(j, u, g, w, b, { a: [2.2 + s * 0.6, 2.2 - s * 0.6], splay: 0.55, nod: -0.35, sc }); hold('baton', j, 0, 0.6); hold('baton', j, 1, 0.6); }
+      /* 철골을 둘이 메고 이동 3조 */
+      const rr = Math.min(R0 + 6.2, 32), lens = S.crew && (p < 0.105 || S.crew.n % 3 === 2) ? view : null, half = 2.35 / rr; for (let k = 0; k < 3; k++) { const c = t * 2.6 / rr + k * TAU / 3, ph = t * 6.2 + k, sc = work * (lens === null ? 1 : Math.max(1e-3, smooth(0.95, 1.25, Math.abs(angDiff(c, lens))))); for (const s of [1, -1]) { const a = c + s * half, [x, z] = polar(a, rr); fig(n++, x, g + Math.abs(Math.sin(ph)) * 0.08, z, a + Math.PI / 2, { a: [0.3 - Math.sin(ph) * 0.3, 2.5], l: walk(ph + (s > 0 ? 0 : 0.5)), sc }); } const [x, z] = polar(c, rr * Math.cos(half)); B.compose(P.set(x, g + 2.95 * SC + Math.abs(Math.sin(ph)) * 0.08, z), Q.setFromAxisAngle(UP, c + Math.PI / 2), SZ.set(sc, sc, sc)); put(st === 3 && !stoneJob ? 'glass' : 'beam', B, st === 3 && !stoneJob ? 0.72 : 0.72, st === 3 && !stoneJob ? -0.2 : 0.1, 0, 0, st === 3 && !stoneJob ? Math.PI / 2 : 0); }
+      /* 손수레 2명, 블록 운반 2명: 자재 더미와 건물 사이 왕복 */
+      for (let k = 0; k < 4; k++) { const a = [3.45, -2.3, -1.45, 0.02][k], r1 = R0 + 1.8, r2 = Math.min(R0 + reach, 32), L = r2 - r1, u = (t * 2.4 / L / 2 + k * 0.27) % 1, go = u < 0.5, f = go ? u * 2 : 2 - u * 2, turn = smooth(0.46, 0.54, u) + smooth(0.96, 1, u) - 1 + (u < 0.04 ? 0 : 0), r = lerp(r2, r1, f), [x, z] = polar(a, r), ph = t * 6; const yaw = a + Math.PI + (u < 0.46 ? 0 : u < 0.96 ? smooth(0.46, 0.54, u) * Math.PI : (1 + smooth(0.96, 1, u)) * Math.PI), i = n++; fig(i, x, g, z, yaw, { a: k < 2 ? [0.42, 0.42] : [1.15, 1.15], l: walk(ph), bend: k < 2 ? 0.12 : -0.05, sc }); if (k < 2) put('barrow', root[i], 0, 0.05, 2.75); else if (go) { put('brick', root[i], 0, 1.75, 1.3); put('brick', root[i], 0, 2.53, 1.3); } }
+      while (n < N) hidden(n++);
+    } else { while (n < N) hidden(n++); }
+    for (const m of [legs, torso, trim, arms, hands, heads, hats]) m.instanceMatrix.needsUpdate = true; for (const m of Object.values(tools)) { m.count = m.n; m.visible = m.n > 0; m.instanceMatrix.needsUpdate = true; } bits.count = nb; bits.visible = nb > 0; bits.instanceMatrix.needsUpdate = true; bits.instanceColor.needsUpdate = true;
+    if (S.shorts || ++tick % 3 === 0) renderer.shadowMap.needsUpdate = true;
+  }
+  /* 카메라가 따라갈 작업조. az는 지금 보는 방향에서 가까운 발판을 고르는 데 사용 */
+  function focus(az, n = 0) {
+    const p = S.p; if (p >= 0.94) { const a = 0.75; return { x: Math.sin(a) * (R0 + 4.5), y: 3.4, z: Math.cos(a) * (R0 + 4.5), az: a - 0.12, el: 0.1, d: 24 }; }
+    const on = decks.filter(d => d.s > 0.5); if (p < 0.105 || !on.length || n % 3 === 2) { const k = p < 0.105 ? n % 3 : [1, 2, 0][n % 3], a = [GA.hammer, GA.dig + 3 / R0, GA.pour][k]; view = a; return { x: Math.sin(a) * (R0 + 2), y: sea ? 2.9 : 1.9, z: Math.cos(a) * (R0 + 2), az: a + [0.08, -0.62, -0.75][k], el: 0.25, d: [16.5, 20, 21][k] }; }
+    const d = on.reduce((b, d) => Math.abs(angDiff(d.a, az)) < Math.abs(angDiff(b.a, az)) ? d : b); return { x: Math.sin(d.a) * d.r, y: d.y + 1.7, z: Math.cos(d.a) * d.r, az: d.a + 0.98, el: 0.17, d: 18 };
+  }
+  const jobName = () => { const s = phaseAt(S.p); return s === 2 || (s === 3 && iron) ? (pour ? '콘크리트를 한 단씩 올리는 중' : rivet ? '리벳을 두드려 잇는 중' : masonry ? '돌을 한 단씩 쌓는 중' : '철골을 용접하는 중') : s === 3 ? (stoneJob ? '돌 외장을 붙이는 중' : '유리를 한 장씩 끼우는 중') : s === 4 ? '꼭대기 부재를 올리는 중' : s === 1 ? '코어를 한 단씩 쌓는 중' : ''; };
+  return { update, survey, focus, jobName, decks, tools, get R0() { return R0; } };
+})();
+
+
+/* ============================================================
    14. 단계 집중 카메라, 공법 포인트, 쇼츠 모드
    ============================================================ */
 /* 포인트를 {단계, 보이는 진행률, 위치, 거리, 숫자, 제목, 설명}으로 변환 */
@@ -2150,16 +2306,19 @@ function listPoints(stage) {
   pins.forEach((p, i) => { if (p.s !== stage) return; const b = document.createElement('button'), n = document.createElement('b'), t = document.createElement('strong'), d = document.createElement('span'); b.type = 'button'; b.className = 'pt'; b.dataset.i = i; n.textContent = i + 1; t.textContent = `${p.q[4]} ${p.q[5]}`; d.textContent = p.q[6]; b.append(n, t, d); b.addEventListener('click', () => focusPoint(i)); box.append(b); });
 }
 /* 포인트 확대: 해당 부위가 완성된 시점으로 맞추고 멈춤 */
-function focusPoint(i) { const p = pins[i]; S.playing = false; S.stopAt = null; S.point = p; flight = -1; if (S.p < p.ready || phaseAt(S.p) !== p.s) setProgress(p.ready, true); syncUI(); }
+function focusPoint(i) { S.crew = null; const p = pins[i]; S.playing = false; S.stopAt = null; S.point = p; flight = -1; if (S.p < p.ready || phaseAt(S.p) !== p.s) setProgress(p.ready, true); syncUI(); }
 /* 단계 집중: 그 단계의 처음부터 끝까지만 확대해서 재생 */
-function playStage(i) { S.point = null; S.follow = true; showFollow(); flight = -1; setProgress(PHASES[i].a + 0.0002, true); S.stopAt = i < 5 ? PHASES[i].b - 0.0005 : null; S.playing = true; syncUI(); }
+function playStage(i) { S.crew = null; S.point = null; S.follow = true; showFollow(); flight = -1; setProgress(PHASES[i].a + 0.0002, true); S.stopAt = i < 5 ? PHASES[i].b - 0.0005 : null; S.playing = true; syncUI(); }
+/* 작업자 보기: 누를 때마다 다음 작업조로 이동 */
+$('crew').addEventListener('click', () => { const az = Math.atan2(camera.position.x - controls.target.x, camera.position.z - controls.target.z); S.crew = { az: az - 0.2 + (S.crew ? 1.2 : 0), n: S.crew ? S.crew.n + 1 : 0 }; S.point = null; flight = -1; });
 function showFollow() { $('follow').textContent = S.follow ? '단계 확대 켜짐' : '단계 확대 꺼짐'; $('follow').setAttribute('aria-pressed', S.follow); }
-$('follow').addEventListener('click', () => { S.follow = !S.follow; S.point = null; flight = -1; if (!S.follow) { flight = 0; flyFrom.copy(camera.position); flyTarget.copy(controls.target); } showFollow(); });
+$('follow').addEventListener('click', () => { S.follow = !S.follow; S.point = null; S.crew = null; flight = -1; if (!S.follow) { flight = 0; flyFrom.copy(camera.position); flyTarget.copy(controls.target); } showFollow(); });
 
 const _sph = new THREE.Spherical(), _off = V(), _tg = V();
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 /* 카메라 목표: 포인트 > 단계 작업면 > 전체 */
 function rigGoal() {
+  if (S.crew !== null) { const f = crewSys.focus(S.crew.az, S.crew.n); return { t: _tg.set(f.x, f.y, f.z), d: f.d / Math.max(0.6, free) * (S.shorts ? 0.8 : 1), el: f.el, az: f.az }; }
   if (S.point) { const p = S.point, r = Math.hypot(p.w.x, p.w.z); return { t: _tg.set(p.w.x * 0.45, p.w.y, p.w.z * 0.45), d: p.d * (S.shorts ? 0.86 : 1) / Math.max(0.6, free), el: p.w.y < 6 ? 0.42 : 0.13, az: r > 0.6 ? Math.atan2(p.w.x, p.w.z) + 0.38 : null }; }
   const whole = { t: _tg.copy(HOME_T), d: S.shorts ? fit * 0.86 : fit, el: 0.16, az: null };
   if (S.shorts?.wide || S.p >= 0.925) return whole;
@@ -2167,8 +2326,8 @@ function rigGoal() {
   return { t: _tg.set(0, lerp(Math.max(3, f.y), 49, w), 0), d: lerp(d, fit, w), el: lerp(S.p < 0.1 ? 0.5 : 0.24, 0.16, w), az: null };
 }
 function updateRig(dt) {
-  if (flight >= 0 || (!S.follow && !S.point && !S.shorts)) return;
-  const g = rigGoal(), k = 1 - Math.exp(-dt * (S.shorts ? 2.6 : 2.2));
+  if (flight >= 0 || (!S.follow && !S.point && !S.shorts && S.crew === null)) return;
+  const g = rigGoal(), k = 1 - Math.exp(-dt * (S.crew && S.shorts ? 4.6 : S.shorts ? 2.8 : 2.2));
   _off.copy(camera.position).sub(controls.target); _sph.setFromVector3(_off);
   controls.target.lerp(g.t, k); _sph.radius = lerp(_sph.radius, g.d, k); _sph.phi = lerp(_sph.phi, Math.PI / 2 - g.el, k);
   if (g.az !== null) _sph.theta += angDiff(g.az, _sph.theta) * k * 0.9;
@@ -2220,19 +2379,19 @@ function updateFx(dt, time) {
 }
 
 /* ---- 쇼츠 모드: 도입 질문 -> 되감기 -> 포인트별 확대와 자막 -> 완공 야경 (세로 9:16) ---- */
-const SH = { hook: 2.8, rewind: 1.0, shot: 4.4, end: 5.4 };
+const SH = { hook: 2.8, rewind: 1.0, shot: 5.5, end: 7 };
 const shortsLength = () => SH.hook + SH.rewind + pins.length * SH.shot + SH.end;
 function caption(kind, stageNo, stageName, num, title, desc) {
   const c = $('cap'); c.className = kind; $('capStage').textContent = stageNo ? `${stageNo}단계 ${stageName}` : stageName; $('capNum').textContent = num; $('capTitle').textContent = title; $('capDesc').textContent = desc; $('capStage').hidden = !stageName; $('capDesc').hidden = !desc;
 }
 function startShorts() {
-  S.shorts = { t: 0, i: null, pin: false, wide: true, back: { spin: controls.autoRotate, speed: controls.autoRotateSpeed, mode, follow: S.follow } };
+  S.shorts = { t: 0, i: null, pin: false, wide: true, back: { spin: controls.autoRotate, speed: controls.autoRotateSpeed, mode, follow: S.follow } }; S.crew = null;
   document.body.classList.add('shorts'); closeDrop(); $('toast').classList.remove('show'); S.playing = false; S.stopAt = null; S.point = null; flight = -1; controls.enabled = false; controls.autoRotate = true; controls.autoRotateSpeed = 2.4; setMode('dusk'); setProgress(1, true);
   $('capBar').replaceChildren(...PHASES.map(() => { const s = document.createElement('i'); s.append(document.createElement('u')); return s; }));
   layout(false); camera.position.copy(HOME_T).addScaledVector(HOME_D, fit); controls.target.copy(HOME_T);
 }
 function stopShorts() {
-  const b = S.shorts.back; S.shorts = null; S.point = null; document.body.classList.remove('shorts'); controls.enabled = true; controls.autoRotate = b.spin; controls.autoRotateSpeed = b.speed; S.follow = b.follow; setMode(b.mode); showSpin(); showFollow(); layout(false); syncUI(); camera.position.copy(HOME_T).addScaledVector(HOME_D, fit); controls.target.copy(HOME_T);
+  const b = S.shorts.back; S.shorts = null; S.point = null; S.crew = null; document.body.classList.remove('shorts'); controls.enabled = true; controls.autoRotate = b.spin; controls.autoRotateSpeed = b.speed; S.follow = b.follow; setMode(b.mode); showSpin(); showFollow(); layout(false); syncUI(); camera.position.copy(HOME_T).addScaledVector(HOME_D, fit); controls.target.copy(HOME_T);
 }
 function shortsTick(dt) {
   const h = S.shorts, L = LANDMARKS[S.key], t = h.t; h.t += dt; let p = 1, step;
@@ -2241,10 +2400,13 @@ function shortsTick(dt) {
   else if (t < b) { step = -1; if (h.i !== step) { caption('rew', '', '', '', '처음부터 지어 봅시다', ''); setMode('day'); } p = 1 - easeInOut((t - a) / SH.rewind); h.wide = t < a + SH.rewind * 0.4; S.point = null; }
   else if (t < c) {
     step = Math.min(pins.length - 1, Math.floor((t - b) / SH.shot)); const u = (t - b) / SH.shot - step, q = pins[step], from = step ? pins[step - 1].ready : 0;
-    if (h.i !== step) caption('shot', q.s + 1, PHASES[q.s].name, q.q[4], q.q[5], q.q[6]);
-    if (h.i !== step) setMode(q.s < 4 ? 'day' : 'dusk');
-    p = lerp(from, q.ready, easeInOut(clamp(u / 0.55))); h.wide = false; S.point = u > 0.12 || step === 0 ? q : S.point; h.pin = u > 0.34 && S.point === q;
-  } else { step = 99; const u = (t - c) / SH.end; if (h.i !== step) { caption('end', '', L.ko, L.end?.[0] || L.height + 'm', L.end?.[1] || '', L.end?.[2] || ''); setMode('night'); } p = lerp(pins.length ? pins[pins.length - 1].ready : 0, 1, easeInOut(clamp(u / 0.32))); S.point = null; h.wide = true; if (S.p < 1 && p >= 1) launchFireworks(); }
+    /* 전반: 작업자가 일하는 모습을 가까이, 후반: 그 부위의 공법 설명 */
+    const people = u < 0.4, sub = step + (people ? 0 : 0.5), mid = Math.min(q.ready, Math.max(lerp(from, q.ready, 0.5), PHASES[q.s].a + (q.s ? 0.03 : 0.012)));
+    if (h.i !== step && h.i !== step + 0.5) setMode(q.s < 4 ? 'day' : 'dusk');
+    p = u < 0.4 ? lerp(from, mid, easeInOut(clamp(u / 0.16))) + (q.ready - mid) * 0.12 * clamp((u - 0.16) / 0.24) : lerp(mid + (q.ready - mid) * 0.12, q.ready, easeInOut(clamp((u - 0.4) / 0.24)));
+    if (h.i !== sub) { S.p = clamp(p); if (people) caption('crew', q.s + 1, PHASES[q.s].name, '', q.s ? (() => { S.p = mid; return crewSys.jobName(); })() : step ? '콘크리트를 쏟아붓는 중' : '말뚝을 때려 박는 중', ''); else caption('shot', q.s + 1, PHASES[q.s].name, q.q[4], q.q[5], q.q[6]); }
+    step = sub; h.wide = false; S.crew = people ? { az: Math.atan2(q.w.x, q.w.z) - 0.45, n: q.s ? 0 : Math.floor(step) ? 2 : 0 } : null; S.point = people ? null : q; h.pin = u > 0.6;
+  } else { step = 99; const u = (t - c) / SH.end; if (h.i !== step) { caption('end', '', L.ko, L.end?.[0] || L.height + 'm', L.end?.[1] || '', L.end?.[2] || ''); setMode('night'); } p = lerp(pins.length ? pins[pins.length - 1].ready : 0, 1, easeInOut(clamp(u / 0.32))); S.point = null; h.wide = true; S.crew = u > 0.62 ? { az: 0, n: 0 } : null; if (S.p < 1 && p >= 1) launchFireworks(); }
   h.i = step; S.p = clamp(p); document.querySelectorAll('#capBar u').forEach((e, i) => { const f = PHASES[i]; e.style.width = (step === -2 ? 0 : clamp((S.p - f.a) / (f.b - f.a)) * 100) + '%'; });
   if (h.t >= shortsLength()) { if (h.hold) h.t = shortsLength(); else stopShorts(); }
 }
@@ -2295,7 +2457,7 @@ function frame(nowMs) {
     if (S.p >= 1) { S.playing = false; launchFireworks(); toast(`${LANDMARKS[S.key].ko} 완공`, 3400); }
     syncUI();
   }
-  applyProgress(clock); updateAtmosphere(dt, clock); updateCars(clock); updateDust(clock); updateSparks(activeParts, S.asm.group, clock); updateFire(dt);
+  applyProgress(clock); updateAtmosphere(dt, clock); updateCars(clock); updateDust(clock); updateSparks(activeParts, S.asm.group, clock); updateFire(dt); crewSys.update(dt, clock);
   if (flight >= 0) { flight = Math.min(1, flight + dt / 0.9); const e = easeInOut(flight); controls.target.lerpVectors(flyTarget, HOME_T, e); camera.position.lerpVectors(flyFrom, _cp.copy(HOME_T).addScaledVector(HOME_D, fit), e); if (flight >= 1) flight = -1; }
   updateRig(dt); updateFx(dt, clock);
   controls.update(dt);
@@ -2303,7 +2465,7 @@ function frame(nowMs) {
   /* 느린 기기에서는 해상도를 단계적으로 낮춤 */
   if (raw < 0.5) { slow += raw; if (++frames === 50) { if (slow / 50 > 0.036 && pixelRatio > 0.8) { pixelRatio = Math.max(0.8, pixelRatio * 0.8); renderer.setPixelRatio(pixelRatio); } slow = frames = 0; } }
 }
-controls.addEventListener('start', () => { flight = -1; if (S.shorts) return; if (S.follow || S.point) { S.follow = false; S.point = null; showFollow(); } });
+controls.addEventListener('start', () => { flight = -1; if (S.shorts) return; if (S.follow || S.point || S.crew) { S.follow = false; S.point = null; S.crew = null; showFollow(); } });
 
 setSpeed(1); setMode('dusk'); showSpin(); showFollow();
 construct('burjKhalifa');
