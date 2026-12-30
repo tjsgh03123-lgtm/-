@@ -2196,9 +2196,9 @@ const crewSys = (() => {
   const spark = (m, x, y, z, t, seed) => { at0.set(x, y, z).applyMatrix4(m); if (Math.sin(t * 7 + seed * 3) < -0.55) return; const f = 0.32 + 0.16 * Math.sin(t * 61 + seed); bit(at0.x, at0.y, at0.z, f, 0xffffff, 1); bit(at0.x, at0.y, at0.z, f * 1.4, 0xbfe6ff, 1); for (let j = 0; j < 7; j++) { const u = (t * 2.1 + j / 7 + seed * 0.37) % 1, q = j * 2.4 + seed; bit(at0.x + Math.cos(q) * u * 1.7, at0.y + u * 0.9 - u * u * 3.4, at0.z + Math.sin(q) * u * 1.7, 0.13 * (1 - u) + 0.03, j % 2 ? 0xffc23d : 0xfff0b0, 1); } };
 
   /* 높이별, 방향별 건물 외곽선: 발판이 벽에 정확히 붙도록 공정별로 계산 */
-  const HB = 112, NA = 8; let prof = [], ringR = [], stoneJob = false, masonry = false, rivet = false, iron = false, pour = false, sea = false;
+  const HB = 112, NA = 8; let prof = [], ringR = [], stoneJob = false, masonry = false, rivet = false, iron = false, pour = false, sea = false, piled = true;
   function survey(asm, key) {
-    prof = Array.from({ length: 6 }, () => new Float32Array(HB * NA).fill(-1e3)); ringR = new Float32Array(6); pour = key === 'cnTower'; masonry = key === 'pisa' || key === 'bigBen' || pour; iron = key === 'eiffel'; rivet = iron || key === 'empireState'; stoneJob = (masonry && !pour) || key === 'eiffel' || key === 'empireState'; sea = !!LANDMARKS[key].site?.sea;
+    prof = Array.from({ length: 6 }, () => new Float32Array(HB * NA).fill(-1e3)); ringR = new Float32Array(6); pour = key === 'cnTower'; masonry = key === 'pisa' || key === 'bigBen' || pour; iron = key === 'eiffel'; piled = !['eiffel', 'pisa', 'bigBen', 'empireState', 'cnTower'].includes(key); rivet = iron || key === 'empireState'; stoneJob = (masonry && !pour) || key === 'eiffel' || key === 'empireState'; sea = !!LANDMARKS[key].site?.sea;
     const cs = [], sn = []; for (let k = 0; k < NA; k++) { const a = k * TAU / NA + 0.2; sn.push(Math.sin(a)); cs.push(Math.cos(a)); }
     const W = new THREE.Matrix4(), v = []; for (let i = 0; i < 3; i++) v.push(V());
     for (const q of asm.parts) {
@@ -2256,8 +2256,8 @@ const crewSys = (() => {
     } else if (work > 0.01) {
       const sc = work;
       /* 말뚝: 뚫어 둔 구멍에 철근망을 둘이 잡고 내림 */
-      { const a = GA.hammer, [sx, sz] = polar(a, R0 + 2.2), u = (t * 0.16) % 1, y = lerp(5.2, -5.4, smooth(0.05, 0.85, u)), [tx, tz] = [Math.cos(a), -Math.sin(a)], w = Math.sin(t * 5) * 0.2; for (let k = 0; k < 2; k++) { const e = k ? 1 : -1, i = n++; fig(i, sx + tx * e * 2.3, g, sz + tz * e * 2.3, a + (k ? -1 : 1) * Math.PI / 2, { a: [1.5 + w * e, 1.65 - w * e], l: [0.25, -0.25], look: (k ? 1 : -1) * 0.35, sc }); }
-        put('hole', B.identity(), sx, g, sz, 0, 0, 0, sc); put('stake', B.identity(), sx, g + y, sz, 0, t * 0.1, 0, sc); }
+      { const a = GA.hammer, [sx, sz] = polar(a, R0 + 2.2), u = (t * 0.16) % 1, y = lerp(5.2, -5.4, smooth(0.05, 0.85, u)), [tx, tz] = [Math.cos(a), -Math.sin(a)], w = Math.sin(t * 5) * 0.2; for (let k = 0; k < 2; k++) { const e = k ? 1 : -1, i = n++; fig(i, sx + tx * e * 2.3, g, sz + tz * e * 2.3, a + (k ? -1 : 1) * Math.PI / 2, piled ? { a: [1.5 + w * e, 1.65 - w * e], l: [0.25, -0.25], look: (k ? 1 : -1) * 0.35, sc } : { a: [1 + w, 1.2 - w], bend: 0.3 + w * 0.4, l: [0.3, -0.3], sc }); if (!piled) hold('shovel', i, 1, 0.5); }
+        if (piled) { put('hole', B.identity(), sx, g, sz, 0, 0, 0, sc); put('stake', B.identity(), sx, g + y, sz, 0, t * 0.1, 0, sc); } }
       /* 삽질 3명 */
       for (let k = 0; k < 3; k++) { const a = GA.dig + k * 3.2 / R0, [x, z] = polar(a, R0 + 1.4 + (k % 2) * 1.6), u = (t * 0.55 + k * 0.33) % 1, dn = smooth(0, 0.3, u) - smooth(0.35, 0.6, u), th = smooth(0.5, 0.7, u) - smooth(0.8, 1, u), i = n++; fig(i, x, g, z, a + Math.PI + 0.5 + th * 0.9, { a: [0.9 + th * 0.7 - dn * 0.3, 0.5 + th * 0.8], bend: 0.12 + dn * 0.38, l: [0.4, -0.35], sc }); hold('shovel', i, 1, 0.75 - dn * 0.35, 0, -0.3); if (u > 0.6 && u < 0.98) { const f = (u - 0.6) / 0.38; for (let q = 0; q < 6; q++) { at0.set(-1.4 - f * 2.6 + (q % 3) * 0.22, 2 + f * 2.2 - f * f * 4.4 + (q % 2) * 0.24, 1.7 + (q % 2) * 0.3).applyMatrix4(root[i]); bit(at0.x, Math.max(g + 0.07, at0.y), at0.z, 0.24 * sc, q % 2 ? 0xb58a55 : 0x9c7443, day); } } const [mx, mz] = polar(a - 0.1, R0 + 4.6); put('soil', B.identity(), mx, g, mz, 0, k * 2, 0, sc); }
       /* 콘크리트 타설 3명 (3단계부터는 자재 정리) */
